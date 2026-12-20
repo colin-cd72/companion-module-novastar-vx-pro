@@ -82,7 +82,6 @@ class NovastarVxProInstance extends InstanceBase {
 
 			await this.refreshScreens()
 			await this.refreshPresets()
-			this.registerFeedbacks()
 			await this.refreshStandby()
 			this.pollTimer = setInterval(() => {
 				this.refreshPresets().catch((e) => this.log('warn', `refresh: ${e.message}`))
@@ -100,6 +99,9 @@ class NovastarVxProInstance extends InstanceBase {
 		this.setVariableValues({ preset_count: list.length })
 		this.log('debug', `Loaded ${list.length} preset(s)`)
 		this.registerActions()
+		// Feedbacks before presets: preset buttons reference feedback ids, and
+		// Companion warns if those are not defined yet.
+		this.registerFeedbacks()
 		this.registerPresets()
 	}
 
