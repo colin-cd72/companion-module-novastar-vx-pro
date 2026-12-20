@@ -52,7 +52,7 @@ All feedbacks follow the device's real state: the module polls it (default every
 | Username | `admin` | Default Unico admin user |
 | Password (base64) | `MTIzNDU2` | = `"123456"`. Default admin password |
 | State poll interval | `5` s | How often state is read from the device (1–300 s) |
-| Device SN | *(auto)* | Auto-resolved from `/ucenter/device-list` — override only if the device isn't in the list |
+| Default device SN | *(auto)* | The device used when an action's Device option is "Default device". Blank = the device at the IP above, else the first in `/ucenter/device-list` |
 
 ## Installing (developer / pre-release)
 
@@ -72,6 +72,15 @@ npm run pack           # produces novastar-vx-pro.tgz for Companion import
 ```
 
 The build uses `esbuild` directly (see `build.mjs`) and produces the layout Companion expects: `main.js` at root, `companion/manifest.json`, and a minimal `package.json`.
+
+## Several processors
+
+The Unico server on one processor can list other processors in its device list (`/ucenter/device-list`). The module logs in to each one (same username and password), using that device's IP and HTTP port in the proxy headers, and polls each separately (`nodeId` is always 1, as in the web UI).
+
+- Every action and feedback has a **Device** option. *Default device* = the configured default SN, or the device at the configured IP, or the first one listed.
+- Preset, screen, layer and input dropdowns list the items of all devices, labelled `[Device name]` when there is more than one. A picked item always goes to the device it belongs to; the Device option decides where "All screens" and Standby go.
+- Variables: the plain ones (`ftb_state`, `active_preset`, …) follow the default device; with several devices each one also gets `dev_<SN>_ftb_state` etc.
+- Added or removed a processor? Run the *Refresh* action or save the connection again.
 
 ## State polling
 
@@ -112,7 +121,7 @@ Key endpoints in use:
 - State is polled, not pushed: a change made elsewhere shows up within one poll interval.
 - **Take** only does something when the screen has a preview (PGM-edit mode off in the web UI). With PGM-edit on, layer changes go straight to program and there is nothing to take.
 - **Layer source** sends the switch straight away. The web UI first asks the device whether the new source fits the layer's processing resources and shows a warning if not; this module skips that check, so a switch the device can't do comes back as an error in the log.
-- **Multi-controller setups** (multiple VX Pro units on one network): not tested. The `sn` field per action would need to reflect the intended device.
+- **Several processors** has only been tested with one device in the list. A layer's source must be an input on the same device (cross-device inputs are not supported).
 
 ## License
 

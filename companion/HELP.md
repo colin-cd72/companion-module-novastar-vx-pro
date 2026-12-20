@@ -17,7 +17,7 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 | Username | `admin` | Default Unico admin |
 | Password (base64) | `MTIzNDU2` | Base64 of `123456` (the default) |
 | State poll interval | `5` s | How often state is read from the device |
-| Device SN | *(auto)* | Auto-resolved; only set if you have multiple VX Pro units |
+| Default device SN | *(auto)* | Device used when an action's Device option is "Default device". Blank = the device at the IP above, else the first one |
 
 ## Actions
 
@@ -60,12 +60,16 @@ Pre-built button templates appear under **Presets** in Companion:
 - Take (Fade) / Cut (all screens)
 - Brightness 25% / 50% / 75% / 100%
 
+## Several processors
+
+Every processor in the Unico device list is controlled. Each action and feedback has a **Device** option (default: the default device). Presets, screens, layers and inputs of all devices are listed, labelled `[Device]` when there is more than one, and always go to their own device. With several devices there are also per-device variables `dev_<SN>_…`.
+
 ## Known limitations
 
 - State is polled, not pushed: changes made elsewhere show up within one poll interval.
 - **Take** does nothing while the screen is in PGM-edit mode (no preview to take).
 - **Layer source** does not pre-check the device's processing resources the way the web UI does; a switch the device refuses shows up as an error in the log.
-- **Multi-controller setups** (multiple VX Pro units on one network) are not tested.
+- **Several processors** has only been tested with a single device in the list.
 
 ## Reporting issues
 

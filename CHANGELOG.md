@@ -14,6 +14,13 @@
 - Add action `Take (preview to program)` with Cut or Fade via `POST /unico/v1/ucenter/screen/take`, plus Take / Cut preset buttons
 - Add feedbacks `Layer is on` and `Layer shows input`; layer and input dropdowns are filled from `GET /unico/v1/layers/list-detail` and `GET /unico/v1/interface/list-detail`, layer state is polled
 - `Refresh preset list` action now also reloads screens and inputs
+- Multi-controller support: every processor in the Unico device list gets its own login, proxy headers, polling and state.
+  Actions and feedbacks have a **Device** option (default: the connection's default device). Presets, screens, layers and inputs
+  from all devices are listed (labelled `[Device]` when there is more than one) and always go to the device they belong to.
+  With several devices, per-device variables `dev_<SN>_*` are added; the plain variables follow the default device.
+  The connection status shows a warning when a non-default device is unreachable.
+- Upgrade script: saved actions and feedbacks get `device` = default device, and FTB / Freeze feedbacks `screen` = any screen, so existing buttons keep working
+- `Refresh` action re-reads the device list too and reconnects if devices were added or removed
 - Log in again automatically when an authenticated call fails (expired token, device reboot); retry the connection every 10 s while the device is unreachable
 
 ## 1.0.1

@@ -26,18 +26,29 @@ export function isVideoInput(iface) {
 	return info?.interfaceType === INTERFACE_TYPE_INPUT && info?.type !== CONNECTOR_TYPE_MOSAIC
 }
 
+// HTTP port of a device-list entry (protocols[] linkType "http"), default 8088.
+export function deviceHttpPort(device) {
+	const http = (device?.protocols ?? []).find((p) => p.linkType === 'http')
+	return Number(http?.port) || 8088
+}
+
+// One UnicoApi per device. `host`/`port` is the Unico server every request goes
+// to; `device` ({ ip, port }) is the processor behind it that the proxy headers
+// point at. A Unico server can list several processors in its device-list; each
+// one needs its own proxy headers and its own login token.
 export class UnicoApi {
-	constructor(host, port = 19999, logger = console) {
+	constructor(host, port = 19999, logger = console, device = {}) {
 		this.host = host
 		this.port = port
 		this.log = logger
 		this.token = null
-		this.devicePort = 8088 // Unico proxies to the device on 8088
+		this.deviceIp = device.ip || host
+		this.devicePort = device.port || 8088 // Unico proxies to the device on 8088
 	}
 
 	proxyHeaders() {
 		return {
-			ip: this.host,
+			ip: this.deviceIp,
 			port: String(this.devicePort),
 			protocol: 'http',
 			clienttype: '0',
