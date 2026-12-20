@@ -13,6 +13,19 @@ export const STATUS_STANDBY = 35
 export const REGION_PGM = 2
 export const REGION_PVW = 4
 
+// layerIdObj.type for an ordinary layer (8 = MVR, 512 = background).
+export const LAYER_TYPE_NORMAL = 2
+// source.general.sourceType for an input interface.
+export const SOURCE_TYPE_INPUT = 2
+// auxiliaryInfo.connectorInfo.interfaceType for a video input (connector type 55 = MOSAIC).
+export const INTERFACE_TYPE_INPUT = 2
+const CONNECTOR_TYPE_MOSAIC = 55
+
+export function isVideoInput(iface) {
+	const info = iface?.auxiliaryInfo?.connectorInfo
+	return info?.interfaceType === INTERFACE_TYPE_INPUT && info?.type !== CONNECTOR_TYPE_MOSAIC
+}
+
 export class UnicoApi {
 	constructor(host, port = 19999, logger = console) {
 		this.host = host
@@ -166,6 +179,68 @@ export class UnicoApi {
 			throw new Error(`screenDetails failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
 		}
 		return r.json.data?.list ?? []
+	}
+
+	// GET /unico/v1/layers/list-detail — needs proxy headers + token. Read-only.
+	// Each layer: layerId, general.name, enable (0|1), source.general {sourceType, sourceId},
+	// layerIdObj {screenGuid, sceneType (PGM 2 / PVW 4), type (2 = normal layer), id}.
+	async listLayers() {
+		const r = await this.request('GET', '/unico/v1/layers/list-detail', null, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`listLayers failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json.data?.list ?? []
+	}
+
+	// GET /unico/v1/interface/list-detail — needs proxy headers + token. Read-only.
+	// All connectors; video inputs have auxiliaryInfo.connectorInfo.interfaceType === 2.
+	async listInterfaces() {
+		const r = await this.request('GET', '/unico/v1/interface/list-detail', null, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`listInterfaces failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json.data?.list ?? []
+	}
+
+	// PUT /unico/v1/ucenter/layers/switch — layer on/off. Body: [{ layerId, enable, sn }].
+	// Same call the web UI's layer on/off switch makes.
+	async layerSwitch(sn, layerId, enable) {
+		const body = [{ layerId, enable: enable ? 1 : 0, sn }]
+		const r = await this.request('PUT', '/unico/v1/ucenter/layers/switch', body, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`layerSwitch failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json
+	}
+
+	// PUT /unico/v1/layers/source — put an input on a layer.
+	// Body: [{ sn, layerId, source: { general: { sourceId, sourceType: 2 } } }]
+	// (sourceType 2 = input interface; sourceId = interfaceId). Same body the
+	// web UI sends when a source is dropped on a layer.
+	async layerSource(sn, layerId, sourceId) {
+		const body = [{ sn, layerId, source: { general: { sourceId, sourceType: SOURCE_TYPE_INPUT } } }]
+		const r = await this.request('PUT', '/unico/v1/layers/source', body, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`layerSource failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json
+	}
+
+	// POST /unico/v1/ucenter/screen/take — preview to program (the web UI's TAKE button).
+	// screens: [{ screenId, screenGuid, screenName }]; effect: { type: 0 cut | 1 fade, time: ms }.
+	async take(screens, effect) {
+		const body = screens.map((s) => ({
+			...s,
+			direction: 0, // PVW -> PGM
+			effectSelect: 1, // use the effect given here
+			switchEffect: effect,
+			swapEnable: 0,
+		}))
+		const r = await this.request('POST', '/unico/v1/ucenter/screen/take', body, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`take failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json
 	}
 
 	// POST /unico/v1/ucenter/cabinet/brightness — no proxy header, no token.

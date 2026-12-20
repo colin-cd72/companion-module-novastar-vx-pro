@@ -12,13 +12,18 @@ Tested on **VX400 Pro** (firmware V1.3.0, Unico V2.2.B1). Likely works on **VX60
 - **Freeze** — On / Off / Toggle, per-screen or all
 - **Standby** — On / Off / Toggle for the whole device (output goes black while in standby)
 - **Set brightness** — 0–100%, per-screen or all
-- **Refresh preset list** — manual re-fetch
+- **Layer on/off** — On / Off / Toggle for one layer (dropdown of the device's layers)
+- **Layer source** — put an input on a layer (dropdowns of layers and inputs)
+- **Take (preview to program)** — Cut or Fade, per-screen or all
+- **Refresh preset, screen and input lists** — manual re-fetch
 
 **Feedbacks** (button color reflects state)
 - `FTB is active` — red when FTB is on (per screen, or any screen)
 - `Freeze is active` — blue when Freeze is on (per screen, or any screen)
 - `Standby is active` — orange when the device is in standby
 - `Preset is active` — green on the button of the preset that is on program
+- `Layer is on` — green when the layer is open
+- `Layer shows input` — when the layer's source is the chosen input
 
 All feedbacks follow the device's real state: the module polls it (default every 5 s), so changes made from the Unico web UI or a console show up too.
 
@@ -35,6 +40,7 @@ All feedbacks follow the device's real state: the module polls it (default every
 - FTB Toggle / On / Off (all screens)
 - Freeze Toggle (all screens)
 - Standby Toggle / On / Off
+- Take (Fade) / Cut (all screens)
 - Brightness 25% / 50% / 75% / 100%
 
 ## Configuration
@@ -95,11 +101,17 @@ Key endpoints in use:
 | PUT | `/unico/v1/node/standby-mode` | proxy + token | `{nodeId: 1, enable: 0\|1}` — device standby on/off |
 | GET | `/unico/v1/node/detail?nodeId=1` | proxy + token | Device detail; `status: 35` = in standby |
 | GET | `/unico/v1/screen/list-detail` | proxy + token | Per-screen state: `ftb.enable`, `freeze`, `adjustment.brightness` |
+| GET | `/unico/v1/layers/list-detail` | proxy + token | Layers: `layerId`, `enable`, `source.general`, `layerIdObj` (screen, PGM 2 / PVW 4) |
+| GET | `/unico/v1/interface/list-detail` | proxy + token | Connectors; video inputs have `connectorInfo.interfaceType: 2` |
+| PUT | `/unico/v1/ucenter/layers/switch` | proxy + token | `[{layerId, enable: 0\|1, sn}]` — layer on/off |
+| PUT | `/unico/v1/layers/source` | proxy + token | `[{sn, layerId, source: {general: {sourceId, sourceType: 2}}}]` — input on a layer |
+| POST | `/unico/v1/ucenter/screen/take` | proxy + token | `[{screenId, screenGuid, screenName, direction: 0, effectSelect: 1, switchEffect: {type: 0 cut\|1 fade, time}, swapEnable: 0}]` — PVW to PGM |
 
 ## Limitations
 
 - State is polled, not pushed: a change made elsewhere shows up within one poll interval.
-- **Cut / Take, Source select, Layer on-off**: none of these mapped to a single endpoint on the VX400 Pro I tested. They're done through preset recall or the layer editor (multi-step) — recall a preset instead.
+- **Take** only does something when the screen has a preview (PGM-edit mode off in the web UI). With PGM-edit on, layer changes go straight to program and there is nothing to take.
+- **Layer source** sends the switch straight away. The web UI first asks the device whether the new source fits the layer's processing resources and shows a warning if not; this module skips that check, so a switch the device can't do comes back as an error in the log.
 - **Multi-controller setups** (multiple VX Pro units on one network): not tested. The `sn` field per action would need to reflect the intended device.
 
 ## License

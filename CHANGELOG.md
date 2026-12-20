@@ -9,6 +9,11 @@
   FTB and Freeze from `GET /unico/v1/screen/list-detail`, the preset on program from `GET /unico/v1/preset` (`currentRegion` PGM bit),
   standby from `GET /unico/v1/node/detail`, brightness from the screen's `adjustment.brightness`. One poll replaces the separate 20 s standby poll.
 - `FTB is active` / `Freeze is active` feedbacks get a Screen option (default "Any screen"); FTB / Freeze Toggle now toggles from the selected screen's real state
+- Add action `Layer on/off` (On / Off / Toggle) via `PUT /unico/v1/ucenter/layers/switch`
+- Add action `Layer source` (put an input on a layer) via `PUT /unico/v1/layers/source`
+- Add action `Take (preview to program)` with Cut or Fade via `POST /unico/v1/ucenter/screen/take`, plus Take / Cut preset buttons
+- Add feedbacks `Layer is on` and `Layer shows input`; layer and input dropdowns are filled from `GET /unico/v1/layers/list-detail` and `GET /unico/v1/interface/list-detail`, layer state is polled
+- `Refresh preset list` action now also reloads screens and inputs
 - Log in again automatically when an authenticated call fails (expired token, device reboot); retry the connection every 10 s while the device is unreachable
 
 ## 1.0.1

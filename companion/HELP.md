@@ -26,7 +26,10 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 - **Freeze** — On / Off / Toggle, per-screen or all
 - **Standby** — On / Off / Toggle for the whole device (output goes black while in standby)
 - **Set brightness** — 0–100%, per-screen or all
-- **Refresh preset list** — manual re-fetch
+- **Layer on/off** — On / Off / Toggle for one layer
+- **Layer source** — put an input on a layer
+- **Take (preview to program)** — Cut or Fade, per-screen or all. Only works when the screen has a preview (PGM-edit off in the web UI)
+- **Refresh preset, screen and input lists** — manual re-fetch
 
 ## Feedbacks (button color reflects state)
 
@@ -34,6 +37,8 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 - **Freeze is active** — blue when Freeze is on (pick a screen, or "Any screen")
 - **Standby is active** — orange when the device is in standby
 - **Preset is active** — green on the button of the preset that is on program
+- **Layer is on** — green when the layer is open
+- **Layer shows input** — when the layer's source is the chosen input
 
 State is read from the device every few seconds (**State poll interval**, default 5 s), so changes made from the Unico web UI or a console show up as well.
 
@@ -52,12 +57,14 @@ Pre-built button templates appear under **Presets** in Companion:
 - FTB Toggle / On / Off (all screens)
 - Freeze Toggle (all screens)
 - Standby Toggle / On / Off
+- Take (Fade) / Cut (all screens)
 - Brightness 25% / 50% / 75% / 100%
 
 ## Known limitations
 
 - State is polled, not pushed: changes made elsewhere show up within one poll interval.
-- **Cut / Take, Source select, Layer on-off** are not exposed as single-endpoint actions on the VX Pro Unico API. Achieve them via preset recall.
+- **Take** does nothing while the screen is in PGM-edit mode (no preview to take).
+- **Layer source** does not pre-check the device's processing resources the way the web UI does; a switch the device refuses shows up as an error in the log.
 - **Multi-controller setups** (multiple VX Pro units on one network) are not tested.
 
 ## Reporting issues

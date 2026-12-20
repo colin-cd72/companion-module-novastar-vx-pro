@@ -1,5 +1,13 @@
 import { InstanceBase, InstanceStatus, Regex, combineRgb, runEntrypoint } from '@companion-module/base'
-import { UnicoApi, STATUS_STANDBY, REGION_PGM } from './api.js'
+import {
+	UnicoApi,
+	STATUS_STANDBY,
+	REGION_PGM,
+	REGION_PVW,
+	LAYER_TYPE_NORMAL,
+	SOURCE_TYPE_INPUT,
+	isVideoInput,
+} from './api.js'
 
 const DEFAULT_POLL_SECONDS = 5
 const RECONNECT_MS = 10000
@@ -16,7 +24,12 @@ class NovastarVxProInstance extends InstanceBase {
 		this.activePresetGuids = new Set()
 		this.brightnessPercent = null
 		this.screenState = new Map() // guid -> { ftb, freeze } as last read from the device
+		this.screenInfo = new Map() // guid -> { screenId, name } from screen/list-detail
+		this.layers = [] // normal layers (PGM and PVW) from layers/list-detail
+		this.layerState = new Map() // layerId -> { enable, sourceType, sourceId }
+		this.inputs = [] // video input interfaces
 		this.presetSignature = ''
+		this.layerSignature = ''
 		this.pollTimer = null
 		this.reconnectTimer = null
 		this.pollBusy = false
@@ -94,6 +107,7 @@ class NovastarVxProInstance extends InstanceBase {
 			})
 
 			await this.refreshScreens()
+			await this.refreshInputs()
 			await this.refreshPresets()
 			await this.poll()
 			this.startPolling()
@@ -135,17 +149,24 @@ class NovastarVxProInstance extends InstanceBase {
 	}
 
 	// Read-only state poll: standby (node/detail), FTB / freeze / brightness
-	// (screen/list-detail) and the preset on PGM (preset list, currentRegion).
+	// (screen/list-detail), the preset on PGM (preset list, currentRegion) and
+	// layer on/off + source (layers/list-detail).
 	async poll() {
 		if (this.pollBusy) return
 		this.pollBusy = true
 		try {
-			const [detail, screens, presets] = await this.withLogin(() =>
-				Promise.all([this.api.nodeDetail(), this.api.screenDetails(), this.api.listPresets()]),
+			const [detail, screens, presets, layers] = await this.withLogin(() =>
+				Promise.all([
+					this.api.nodeDetail(),
+					this.api.screenDetails(),
+					this.api.listPresets(),
+					this.api.listLayers(),
+				]),
 			)
 			this.setStandbyState(detail.status === STATUS_STANDBY)
 			this.applyScreenDetails(screens)
 			this.applyPresets(presets)
+			this.applyLayers(layers)
 			if (this.lostConnection) {
 				this.lostConnection = false
 				this.log('info', 'Connection restored')
@@ -189,6 +210,7 @@ class NovastarVxProInstance extends InstanceBase {
 	applyScreenDetails(list) {
 		for (const s of list) {
 			this.screenState.set(s.guid, { ftb: s.ftb?.enable === 1, freeze: s.freeze === 1 })
+			this.screenInfo.set(s.guid, { screenId: s.screenId, name: s.general?.name ?? '' })
 		}
 		this.updateScreenFlags()
 		const scaled = list.find((s) => s.adjustment?.brightness?.ratioScale > 0)
@@ -205,6 +227,61 @@ class NovastarVxProInstance extends InstanceBase {
 				this.registerFeedbacks()
 			})
 		}
+	}
+
+	// Keep ordinary layers only (no MVR / background), PGM before PVW, in layer order.
+	applyLayers(list) {
+		const layers = list
+			.filter((l) => l.layerIdObj?.type === LAYER_TYPE_NORMAL)
+			.sort(
+				(a, b) =>
+					String(a.layerIdObj.screenGuid).localeCompare(String(b.layerIdObj.screenGuid)) ||
+					a.layerIdObj.sceneType - b.layerIdObj.sceneType ||
+					a.layerIdObj.id - b.layerIdObj.id,
+			)
+		for (const l of layers) {
+			this.layerState.set(l.layerId, {
+				enable: l.enable === 1,
+				sourceType: l.source?.general?.sourceType,
+				sourceId: l.source?.general?.sourceId,
+			})
+		}
+		const signature = layers.map((l) => `${l.layerId}:${l.general?.name}:${l.layerIdObj.sceneType}`).join('|')
+		if (signature !== this.layerSignature) {
+			this.layerSignature = signature
+			this.layers = layers
+			this.registerActions()
+			this.registerFeedbacks()
+		}
+		this.checkFeedbacks('layer_enabled', 'layer_source')
+	}
+
+	async refreshInputs() {
+		try {
+			const list = await this.withLogin(() => this.api.listInterfaces())
+			this.inputs = list.filter(isVideoInput)
+			this.log('debug', `Loaded ${this.inputs.length} input(s)`)
+		} catch (e) {
+			this.log('warn', `refreshInputs: ${e.message}`)
+		}
+	}
+
+	layerLabel(l) {
+		const screen = this.screens.find((s) => s.guid === l.layerIdObj.screenGuid)
+		const screenName = screen?.name?.trim() || this.screenInfo.get(l.layerIdObj.screenGuid)?.name?.trim() || 'Screen'
+		const layerName = l.general?.name?.trim() || `Layer ${l.layerIdObj.id + 1}`
+		const region = l.layerIdObj.sceneType === REGION_PVW ? ' (PVW)' : ''
+		return `${screenName} / ${layerName}${region}`
+	}
+
+	layerChoices() {
+		if (!this.layers.length) return [{ id: '', label: '(no layers found)' }]
+		return this.layers.map((l) => ({ id: l.layerId, label: this.layerLabel(l) }))
+	}
+
+	inputChoices() {
+		if (!this.inputs.length) return [{ id: '', label: '(no inputs found)' }]
+		return this.inputs.map((i) => ({ id: i.interfaceId, label: i.general?.name?.trim() || `Input ${i.interfaceId}` }))
 	}
 
 	// Recompute the "any screen" FTB / freeze flags and refresh feedbacks.
@@ -307,10 +384,137 @@ class NovastarVxProInstance extends InstanceBase {
 				},
 			},
 			refresh_presets: {
-				name: 'Refresh preset list',
+				name: 'Refresh preset, screen and input lists',
 				options: [],
 				callback: async () => {
+					await this.refreshScreens()
+					await this.refreshInputs()
 					try { await this.refreshPresets() } catch (e) { this.log('warn', String(e)) }
+				},
+			},
+			layer_enable: {
+				name: 'Layer on/off',
+				description: 'Opens or closes a layer, like the switch on the layer in the Unico web UI.',
+				options: [
+					{
+						id: 'layer',
+						type: 'dropdown',
+						label: 'Layer',
+						choices: this.layerChoices(),
+						default: this.layers[0]?.layerId ?? '',
+						allowCustom: true,
+					},
+					{
+						id: 'mode',
+						type: 'dropdown',
+						label: 'Mode',
+						default: 'toggle',
+						choices: [
+							{ id: 'on', label: 'On' },
+							{ id: 'off', label: 'Off' },
+							{ id: 'toggle', label: 'Toggle' },
+						],
+					},
+				],
+				callback: async (action) => {
+					const layerId = Number(action.options.layer)
+					if (!layerId) { this.log('warn', 'Layer on/off: no layer selected'); return }
+					let enable
+					if (action.options.mode === 'on') enable = true
+					else if (action.options.mode === 'off') enable = false
+					else enable = !this.layerState.get(layerId)?.enable
+					try {
+						await this.withLogin(() => this.api.layerSwitch(this.deviceSn, layerId, enable))
+						this.layerState.set(layerId, { ...this.layerState.get(layerId), enable })
+						this.checkFeedbacks('layer_enabled')
+						this.log('info', `Layer ${layerId} ${enable ? 'ON' : 'OFF'}`)
+					} catch (e) {
+						this.log('error', `Layer on/off failed: ${e.message}`)
+					}
+				},
+			},
+			layer_source: {
+				name: 'Layer source',
+				description: 'Puts an input on a layer (the web UI\'s drag-a-source-onto-a-layer).',
+				options: [
+					{
+						id: 'layer',
+						type: 'dropdown',
+						label: 'Layer',
+						choices: this.layerChoices(),
+						default: this.layers[0]?.layerId ?? '',
+						allowCustom: true,
+					},
+					{
+						id: 'input',
+						type: 'dropdown',
+						label: 'Input',
+						choices: this.inputChoices(),
+						default: this.inputs[0]?.interfaceId ?? '',
+						allowCustom: true,
+					},
+				],
+				callback: async (action) => {
+					const layerId = Number(action.options.layer)
+					const sourceId = Number(action.options.input)
+					if (!layerId || !sourceId) { this.log('warn', 'Layer source: pick a layer and an input'); return }
+					try {
+						await this.withLogin(() => this.api.layerSource(this.deviceSn, layerId, sourceId))
+						this.layerState.set(layerId, { ...this.layerState.get(layerId), sourceType: SOURCE_TYPE_INPUT, sourceId })
+						this.checkFeedbacks('layer_source')
+						this.log('info', `Layer ${layerId} source -> input ${sourceId}`)
+					} catch (e) {
+						this.log('error', `Layer source failed: ${e.message}`)
+					}
+				},
+			},
+			take: {
+				name: 'Take (preview to program)',
+				description: 'Sends the preview (PVW) to program (PGM), like the TAKE button in the web UI. Only does something when the screen has a preview, i.e. PGM-edit mode is off.',
+				options: [
+					{
+						id: 'screen',
+						type: 'dropdown',
+						label: 'Screen',
+						default: '*',
+						choices: this.screenChoices(),
+						allowCustom: true,
+					},
+					{
+						id: 'effect',
+						type: 'dropdown',
+						label: 'Transition',
+						default: 'fade',
+						choices: [
+							{ id: 'cut', label: 'Cut' },
+							{ id: 'fade', label: 'Fade' },
+						],
+					},
+					{
+						id: 'time',
+						type: 'number',
+						label: 'Fade time (ms)',
+						default: 500,
+						min: 0,
+						max: 10000,
+						isVisible: (options) => options.effect === 'fade',
+					},
+				],
+				callback: async (action) => {
+					const guids = this.resolveScreenGuids(action.options.screen)
+					const targets = guids.map((guid) => {
+						const info = this.screenInfo.get(guid)
+						return { screenId: info?.screenId, screenGuid: guid, screenName: info?.name ?? '' }
+					})
+					if (!targets.length) { this.log('warn', 'Take: no screens'); return }
+					const cut = action.options.effect === 'cut'
+					const effect = { type: cut ? 0 : 1, time: cut ? 0 : Number(action.options.time) || 500 }
+					try {
+						await this.withLogin(() => this.api.take(targets, effect))
+						this.log('info', `Take (${cut ? 'cut' : `fade ${effect.time} ms`}) on ${targets.length} screen(s)`)
+					} catch (e) {
+						this.log('error', `Take failed: ${e.message}`)
+					}
 				},
 			},
 			freeze: {
@@ -495,6 +699,51 @@ class NovastarVxProInstance extends InstanceBase {
 				options: [],
 				callback: () => this.standbyState === true,
 			},
+			layer_enabled: {
+				name: 'Layer is on',
+				type: 'boolean',
+				description: 'True when the layer is open (read from the device)',
+				defaultStyle: { bgcolor: combineRgb(0, 160, 60), color: combineRgb(255, 255, 255) },
+				options: [
+					{
+						id: 'layer',
+						type: 'dropdown',
+						label: 'Layer',
+						choices: this.layerChoices(),
+						default: this.layers[0]?.layerId ?? '',
+						allowCustom: true,
+					},
+				],
+				callback: (feedback) => this.layerState.get(Number(feedback.options.layer))?.enable === true,
+			},
+			layer_source: {
+				name: 'Layer shows input',
+				type: 'boolean',
+				description: 'True when the layer\'s source is the selected input (read from the device)',
+				defaultStyle: { bgcolor: combineRgb(160, 100, 0), color: combineRgb(255, 255, 255) },
+				options: [
+					{
+						id: 'layer',
+						type: 'dropdown',
+						label: 'Layer',
+						choices: this.layerChoices(),
+						default: this.layers[0]?.layerId ?? '',
+						allowCustom: true,
+					},
+					{
+						id: 'input',
+						type: 'dropdown',
+						label: 'Input',
+						choices: this.inputChoices(),
+						default: this.inputs[0]?.interfaceId ?? '',
+						allowCustom: true,
+					},
+				],
+				callback: (feedback) => {
+					const state = this.layerState.get(Number(feedback.options.layer))
+					return state?.sourceType === SOURCE_TYPE_INPUT && state?.sourceId === Number(feedback.options.input)
+				},
+			},
 			preset_active: {
 				name: 'Preset is active',
 				type: 'boolean',
@@ -564,6 +813,22 @@ class NovastarVxProInstance extends InstanceBase {
 			style: { text: 'FREEZE', size: 'auto', color: 0xffffff, bgcolor: 0x005570 },
 			steps: [{ down: [{ actionId: 'freeze', options: { mode: 'toggle', screen: '*' } }], up: [] }],
 			feedbacks: [{ feedbackId: 'freeze_active', options: {} }],
+		}
+		presets['take_cut'] = {
+			type: 'button',
+			category: 'Take',
+			name: 'Take - Cut (all screens)',
+			style: { text: 'CUT', size: 'auto', color: 0xffffff, bgcolor: 0x800000 },
+			steps: [{ down: [{ actionId: 'take', options: { screen: '*', effect: 'cut', time: 0 } }], up: [] }],
+			feedbacks: [],
+		}
+		presets['take_fade'] = {
+			type: 'button',
+			category: 'Take',
+			name: 'Take - Fade (all screens)',
+			style: { text: 'TAKE', size: 'auto', color: 0xffffff, bgcolor: 0x800000 },
+			steps: [{ down: [{ actionId: 'take', options: { screen: '*', effect: 'fade', time: 500 } }], up: [] }],
+			feedbacks: [],
 		}
 		presets['standby_toggle'] = {
 			type: 'button',
