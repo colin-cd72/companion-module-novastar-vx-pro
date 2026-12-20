@@ -15,18 +15,20 @@ Tested on **VX400 Pro** (firmware V1.3.0, Unico V2.2.B1). Likely works on **VX60
 - **Refresh preset list** — manual re-fetch
 
 **Feedbacks** (button color reflects state)
-- `FTB is active` — red when FTB is on
-- `Freeze is active` — blue when Freeze is on
-- `Standby is active` — orange when the device is in standby (polled from the device every 20 s)
-- `Preset is active` — green on the button of the last-recalled preset
+- `FTB is active` — red when FTB is on (per screen, or any screen)
+- `Freeze is active` — blue when Freeze is on (per screen, or any screen)
+- `Standby is active` — orange when the device is in standby
+- `Preset is active` — green on the button of the preset that is on program
+
+All feedbacks follow the device's real state: the module polls it (default every 5 s), so changes made from the Unico web UI or a console show up too.
 
 **Variables**
 - `$(VX_Pro:device_name)` — friendly device name from Unico
 - `$(VX_Pro:device_sn)` — device serial number
 - `$(VX_Pro:preset_count)` / `$(VX_Pro:screen_count)`
 - `$(VX_Pro:ftb_state)` / `$(VX_Pro:freeze_state)` / `$(VX_Pro:standby_state)` — `on` / `off`
-- `$(VX_Pro:active_preset)` — name of last recalled preset
-- `$(VX_Pro:brightness)` — last-set brightness percent
+- `$(VX_Pro:active_preset)` — name of the preset on program
+- `$(VX_Pro:brightness)` — screen brightness percent, read from the device
 
 **Built-in preset templates** (drag from the Presets panel)
 - Preset buttons — one per preset defined on the device, with active-state feedback
@@ -43,6 +45,7 @@ Tested on **VX400 Pro** (firmware V1.3.0, Unico V2.2.B1). Likely works on **VX60
 | Unico port | `19999` | Almost always 19999 |
 | Username | `admin` | Default Unico admin user |
 | Password (base64) | `MTIzNDU2` | = `"123456"`. Default admin password |
+| State poll interval | `5` s | How often state is read from the device (1–300 s) |
 | Device SN | *(auto)* | Auto-resolved from `/ucenter/device-list` — override only if the device isn't in the list |
 
 ## Installing (developer / pre-release)
@@ -63,6 +66,10 @@ npm run pack           # produces novastar-vx-pro.tgz for Companion import
 ```
 
 The build uses `esbuild` directly (see `build.mjs`) and produces the layout Companion expects: `main.js` at root, `companion/manifest.json`, and a minimal `package.json`.
+
+## State polling
+
+The web UI gets live updates over the binary WebSocket described below. This module polls the REST API instead (same data, much simpler, nothing to subscribe): every *State poll interval* seconds it reads `node/detail` (standby), `screen/list-detail` (FTB, freeze, brightness) and `preset` (`currentRegion` has bit 2 set for the preset on program; bit 4 = preview). If a call fails it logs in again and retries once; if the device is unreachable the connection shows an error and recovers on its own.
 
 ## How it works — protocol notes
 
@@ -87,10 +94,11 @@ Key endpoints in use:
 | POST | `/unico/v1/ucenter/cabinet/brightness` | none | Set brightness (ratio 0–10000) |
 | PUT | `/unico/v1/node/standby-mode` | proxy + token | `{nodeId: 1, enable: 0\|1}` — device standby on/off |
 | GET | `/unico/v1/node/detail?nodeId=1` | proxy + token | Device detail; `status: 35` = in standby |
+| GET | `/unico/v1/screen/list-detail` | proxy + token | Per-screen state: `ftb.enable`, `freeze`, `adjustment.brightness` |
 
 ## Limitations
 
-- **State polling (FTB / Freeze / presets) not implemented.** Standby state is polled from `node/detail`, but FTB / Freeze / active-preset feedbacks reflect the last command *this module sent*. If you change state from the Unico UI or a physical console, the module doesn't notice. Adding either WebSocket subscription or periodic REST polling would fix this.
+- State is polled, not pushed: a change made elsewhere shows up within one poll interval.
 - **Cut / Take, Source select, Layer on-off**: none of these mapped to a single endpoint on the VX400 Pro I tested. They're done through preset recall or the layer editor (multi-step) — recall a preset instead.
 - **Multi-controller setups** (multiple VX Pro units on one network): not tested. The `sn` field per action would need to reflect the intended device.
 

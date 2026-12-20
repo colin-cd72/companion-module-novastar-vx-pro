@@ -5,6 +5,11 @@
 - Add feedback `Standby is active` and variable `standby_state`; seeded and polled from `GET /unico/v1/node/detail` (`status` 35 = standby)
 - Add preset buttons: Standby Toggle / On / Off
 - Fix "Presets ... reference feedback definitions that do not exist" warning on connect: feedbacks are now defined before preset buttons
+- Read device state by polling (config `State poll interval`, default 5 s) instead of trusting the last command sent:
+  FTB and Freeze from `GET /unico/v1/screen/list-detail`, the preset on program from `GET /unico/v1/preset` (`currentRegion` PGM bit),
+  standby from `GET /unico/v1/node/detail`, brightness from the screen's `adjustment.brightness`. One poll replaces the separate 20 s standby poll.
+- `FTB is active` / `Freeze is active` feedbacks get a Screen option (default "Any screen"); FTB / Freeze Toggle now toggles from the selected screen's real state
+- Log in again automatically when an authenticated call fails (expired token, device reboot); retry the connection every 10 s while the device is unreachable
 
 ## 1.0.1
 - Switch to `@companion-module/tools@^2.7.2` for build and validation (standard bitfocus tooling)

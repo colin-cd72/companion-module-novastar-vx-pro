@@ -8,6 +8,11 @@ import http from 'node:http';
 // Device status value the Unico web UI treats as "in standby mode".
 export const STATUS_STANDBY = 35
 
+// Region bits used by preset.currentRegion and layer sceneType (web UI enum:
+// PGM = 2, PVW = 4, PVW+PGM = 6).
+export const REGION_PGM = 2
+export const REGION_PVW = 4
+
 export class UnicoApi {
 	constructor(host, port = 19999, logger = console) {
 		this.host = host
@@ -149,6 +154,18 @@ export class UnicoApi {
 			throw new Error(`nodeDetail failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
 		}
 		return r.json.data ?? {}
+	}
+
+	// GET /unico/v1/screen/list-detail — needs proxy headers + token. Read-only.
+	// One entry per screen: guid, general.name, ftb.enable (0|1), freeze (0|1),
+	// pgmEdit, adjustment.brightness {ratio, ratioScale}. Same list the web UI
+	// loads to draw its screen editor, so it reflects changes made anywhere.
+	async screenDetails() {
+		const r = await this.request('GET', '/unico/v1/screen/list-detail', null, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`screenDetails failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json.data?.list ?? []
 	}
 
 	// POST /unico/v1/ucenter/cabinet/brightness — no proxy header, no token.

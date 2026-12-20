@@ -1,5 +1,8 @@
 import { InstanceBase, InstanceStatus, Regex, combineRgb, runEntrypoint } from '@companion-module/base'
-import { UnicoApi, STATUS_STANDBY } from './api.js'
+import { UnicoApi, STATUS_STANDBY, REGION_PGM } from './api.js'
+
+const DEFAULT_POLL_SECONDS = 5
+const RECONNECT_MS = 10000
 
 class NovastarVxProInstance extends InstanceBase {
 	constructor(internal) {
@@ -10,8 +13,14 @@ class NovastarVxProInstance extends InstanceBase {
 		this.freezeState = false
 		this.standbyState = false
 		this.activePresetGuid = null
+		this.activePresetGuids = new Set()
 		this.brightnessPercent = null
+		this.screenState = new Map() // guid -> { ftb, freeze } as last read from the device
+		this.presetSignature = ''
 		this.pollTimer = null
+		this.reconnectTimer = null
+		this.pollBusy = false
+		this.lostConnection = false
 	}
 
 	async init(config) {
@@ -24,6 +33,10 @@ class NovastarVxProInstance extends InstanceBase {
 		if (this.pollTimer) {
 			clearInterval(this.pollTimer)
 			this.pollTimer = null
+		}
+		if (this.reconnectTimer) {
+			clearTimeout(this.reconnectTimer)
+			this.reconnectTimer = null
 		}
 	}
 
@@ -54,7 +67,7 @@ class NovastarVxProInstance extends InstanceBase {
 			}
 
 			// Login for authenticated GETs (preset list, etc.).
-			await this.api.login(this.config.username || 'admin', this.config.password || 'MTIzNDU2')
+			await this.login()
 
 			this.log('info', `Ready. ${this.deviceName ? `Device: ${this.deviceName} ` : ''}SN=${this.deviceSn}`)
 			this.updateStatus(InstanceStatus.Ok)
@@ -68,7 +81,7 @@ class NovastarVxProInstance extends InstanceBase {
 				{ variableId: 'freeze_state', name: 'Freeze state (on/off)' },
 				{ variableId: 'standby_state', name: 'Standby state (on/off)' },
 				{ variableId: 'active_preset', name: 'Active preset name' },
-				{ variableId: 'brightness', name: 'Last-set brightness %' },
+				{ variableId: 'brightness', name: 'Brightness % (read from the device)' },
 			])
 			this.setVariableValues({
 				device_name: this.deviceName,
@@ -82,37 +95,141 @@ class NovastarVxProInstance extends InstanceBase {
 
 			await this.refreshScreens()
 			await this.refreshPresets()
-			await this.refreshStandby()
-			this.pollTimer = setInterval(() => {
-				this.refreshPresets().catch((e) => this.log('warn', `refresh: ${e.message}`))
-				this.refreshStandby()
-			}, 20000)
+			await this.poll()
+			this.startPolling()
 		} catch (e) {
 			this.log('error', `Connect failed: ${e.message}`)
 			this.updateStatus(InstanceStatus.ConnectionFailure, e.message)
+			this.scheduleReconnect()
+		}
+	}
+
+	// Retry a failed connect (device off, network down) every RECONNECT_MS.
+	scheduleReconnect() {
+		if (this.reconnectTimer) return
+		this.reconnectTimer = setTimeout(() => {
+			this.reconnectTimer = null
+			this.connect()
+		}, RECONNECT_MS)
+	}
+
+	async login() {
+		await this.api.login(this.config.username || 'admin', this.config.password || 'MTIzNDU2')
+	}
+
+	// Run an authenticated call; if it fails (expired token, device rebooted),
+	// log in again once and retry.
+	async withLogin(fn) {
+		try {
+			return await fn()
+		} catch (e) {
+			this.log('debug', `${e.message} - logging in again`)
+			await this.login()
+			return await fn()
+		}
+	}
+
+	startPolling() {
+		const seconds = Math.max(1, Number(this.config.poll_interval) || DEFAULT_POLL_SECONDS)
+		this.pollTimer = setInterval(() => this.poll(), seconds * 1000)
+	}
+
+	// Read-only state poll: standby (node/detail), FTB / freeze / brightness
+	// (screen/list-detail) and the preset on PGM (preset list, currentRegion).
+	async poll() {
+		if (this.pollBusy) return
+		this.pollBusy = true
+		try {
+			const [detail, screens, presets] = await this.withLogin(() =>
+				Promise.all([this.api.nodeDetail(), this.api.screenDetails(), this.api.listPresets()]),
+			)
+			this.setStandbyState(detail.status === STATUS_STANDBY)
+			this.applyScreenDetails(screens)
+			this.applyPresets(presets)
+			if (this.lostConnection) {
+				this.lostConnection = false
+				this.log('info', 'Connection restored')
+				this.updateStatus(InstanceStatus.Ok)
+			}
+		} catch (e) {
+			if (!this.lostConnection) {
+				this.lostConnection = true
+				this.log('warn', `State poll failed: ${e.message}`)
+				this.updateStatus(InstanceStatus.ConnectionFailure, e.message)
+			}
+		} finally {
+			this.pollBusy = false
 		}
 	}
 
 	async refreshPresets() {
-		const list = await this.api.listPresets()
-		this.presets = list
-		this.setVariableValues({ preset_count: list.length })
-		this.log('debug', `Loaded ${list.length} preset(s)`)
-		this.registerActions()
-		// Feedbacks before presets: preset buttons reference feedback ids, and
-		// Companion warns if those are not defined yet.
-		this.registerFeedbacks()
-		this.registerPresets()
+		const list = await this.withLogin(() => this.api.listPresets())
+		this.applyPresets(list, true)
 	}
 
-	// Read-only: seed/refresh standby state from GET node/detail (status 35 = standby).
-	async refreshStandby() {
-		try {
-			const detail = await this.api.nodeDetail()
-			this.setStandbyState(detail.status === STATUS_STANDBY)
-		} catch (e) {
-			this.log('debug', `refreshStandby: ${e.message}`)
+	applyPresets(list, force = false) {
+		const signature = list.map((p) => `${p.guid}:${p.serial}:${p.name}`).join('|')
+		if (force || signature !== this.presetSignature) {
+			this.presetSignature = signature
+			this.presets = list
+			this.setVariableValues({ preset_count: list.length })
+			this.log('debug', `Loaded ${list.length} preset(s)`)
+			this.registerActions()
+			this.registerFeedbacks()
+			this.registerPresets()
 		}
+		// currentRegion is a bit mask (PGM = 2, PVW = 4); the preset on PGM is the live one.
+		const active = list.filter((p) => (Number(p.currentRegion) & REGION_PGM) !== 0)
+		this.activePresetGuids = new Set(active.map((p) => p.guid))
+		this.activePresetGuid = active[0]?.guid ?? null
+		this.setVariableValues({ active_preset: active.map((p) => p.name || p.guid).join(', ') })
+		this.checkFeedbacks('preset_active')
+	}
+
+	applyScreenDetails(list) {
+		for (const s of list) {
+			this.screenState.set(s.guid, { ftb: s.ftb?.enable === 1, freeze: s.freeze === 1 })
+		}
+		this.updateScreenFlags()
+		const scaled = list.find((s) => s.adjustment?.brightness?.ratioScale > 0)
+		if (scaled) {
+			const { ratio, ratioScale } = scaled.adjustment.brightness
+			this.brightnessPercent = Math.round((ratio * 100) / ratioScale)
+			this.setVariableValues({ brightness: String(this.brightnessPercent) })
+		}
+		// A screen was added on the device: reload the screen list for the dropdowns.
+		const known = new Set(this.screens.map((s) => s.guid))
+		if (list.some((s) => !known.has(s.guid))) {
+			this.refreshScreens().then(() => {
+				this.registerActions()
+				this.registerFeedbacks()
+			})
+		}
+	}
+
+	// Recompute the "any screen" FTB / freeze flags and refresh feedbacks.
+	updateScreenFlags() {
+		const states = [...this.screenState.values()]
+		this.ftbState = states.some((s) => s.ftb)
+		this.freezeState = states.some((s) => s.freeze)
+		this.setVariableValues({
+			ftb_state: this.ftbState ? 'on' : 'off',
+			freeze_state: this.freezeState ? 'on' : 'off',
+		})
+		this.checkFeedbacks('ftb_active', 'freeze_active')
+	}
+
+	// True when the flag (ftb | freeze) is on for the selected screen, or for any screen with "*".
+	screenFlag(key, selection) {
+		if (!selection || selection === '*') return [...this.screenState.values()].some((s) => s[key])
+		return this.screenState.get(selection)?.[key] === true
+	}
+
+	setScreenFlag(key, guids, enable) {
+		for (const guid of guids) {
+			this.screenState.set(guid, { ...(this.screenState.get(guid) ?? { ftb: false, freeze: false }), [key]: enable })
+		}
+		this.updateScreenFlags()
 	}
 
 	setStandbyState(enable) {
@@ -144,6 +261,12 @@ class NovastarVxProInstance extends InstanceBase {
 		return [selection]
 	}
 
+	screenFeedbackOption() {
+		const choices = this.screenChoices()
+		if (choices[0]?.id === '*') choices[0] = { id: '*', label: 'Any screen' }
+		return { id: 'screen', type: 'dropdown', label: 'Screen', default: '*', choices, allowCustom: true }
+	}
+
 	presetChoices() {
 		if (!this.presets.length) return [{ id: '', label: '(no presets — create one on the device)' }]
 		return this.presets.map((p) => ({
@@ -171,23 +294,15 @@ class NovastarVxProInstance extends InstanceBase {
 					const known = this.presets.find((p) => p.guid === guid)
 					const preset = known ?? { guid }
 					try {
-						await this.api.applyPreset(this.deviceSn, preset)
+						await this.withLogin(() => this.api.applyPreset(this.deviceSn, preset))
 						this.log('info', `Recalled preset ${known?.name || guid}`)
+						// Show it right away; the next poll confirms it from the device.
 						this.activePresetGuid = guid
+						this.activePresetGuids = new Set([guid])
 						this.setVariableValues({ active_preset: known?.name || guid })
 						this.checkFeedbacks('preset_active')
 					} catch (e) {
 						this.log('error', `Recall failed: ${e.message}`)
-						try {
-							await this.api.login(this.config.username || 'admin', this.config.password || 'MTIzNDU2')
-							await this.api.applyPreset(this.deviceSn, preset)
-							this.log('info', `Recalled after re-login`)
-							this.activePresetGuid = guid
-							this.setVariableValues({ active_preset: known?.name || guid })
-							this.checkFeedbacks('preset_active')
-						} catch (e2) {
-							this.log('error', `Retry failed: ${e2.message}`)
-						}
 					}
 				},
 			},
@@ -227,12 +342,10 @@ class NovastarVxProInstance extends InstanceBase {
 					let enable
 					if (action.options.mode === 'on') enable = true
 					else if (action.options.mode === 'off') enable = false
-					else enable = !this.freezeState
+					else enable = !this.screenFlag('freeze', action.options.screen)
 					try {
 						await this.api.freeze(guids, enable)
-						this.freezeState = enable
-						this.setVariableValues({ freeze_state: enable ? 'on' : 'off' })
-						this.checkFeedbacks('freeze_active')
+						this.setScreenFlag('freeze', guids, enable)
 						this.log('info', `Freeze ${enable ? 'ON' : 'OFF'} on ${guids.length} screen(s)`)
 					} catch (e) {
 						this.log('error', `Freeze failed: ${e.message}`)
@@ -296,16 +409,10 @@ class NovastarVxProInstance extends InstanceBase {
 					else if (action.options.mode === 'off') enable = false
 					else enable = !this.standbyState
 					try {
-						await this.api.standby(enable)
+						await this.withLogin(() => this.api.standby(enable))
 					} catch (e) {
-						this.log('warn', `Standby failed (${e.message}), re-logging in`)
-						try {
-							await this.api.login(this.config.username || 'admin', this.config.password || 'MTIzNDU2')
-							await this.api.standby(enable)
-						} catch (e2) {
-							this.log('error', `Standby failed: ${e2.message}`)
-							return
-						}
+						this.log('error', `Standby failed: ${e.message}`)
+						return
 					}
 					this.setStandbyState(enable)
 					this.log('info', `Standby ${enable ? 'ON' : 'OFF'}`)
@@ -349,12 +456,10 @@ class NovastarVxProInstance extends InstanceBase {
 					let enable
 					if (action.options.mode === 'on') enable = true
 					else if (action.options.mode === 'off') enable = false
-					else enable = !this.ftbState
+					else enable = !this.screenFlag('ftb', action.options.screen)
 					try {
 						await this.api.ftb(guids, enable, Number(action.options.time) || 700)
-						this.ftbState = enable
-						this.setVariableValues({ ftb_state: enable ? 'on' : 'off' })
-						this.checkFeedbacks('ftb_active')
+						this.setScreenFlag('ftb', guids, enable)
 						this.log('info', `FTB ${enable ? 'ON' : 'OFF'} on ${guids.length} screen(s)`)
 					} catch (e) {
 						this.log('error', `FTB failed: ${e.message}`)
@@ -369,23 +474,23 @@ class NovastarVxProInstance extends InstanceBase {
 			ftb_active: {
 				name: 'FTB is active',
 				type: 'boolean',
-				description: 'True when FTB is currently on (based on last command sent from Companion)',
+				description: 'True when FTB is on for the screen (or for any screen), as read from the device',
 				defaultStyle: { bgcolor: combineRgb(200, 0, 0), color: combineRgb(255, 255, 255) },
-				options: [],
-				callback: () => this.ftbState === true,
+				options: [this.screenFeedbackOption()],
+				callback: (feedback) => this.screenFlag('ftb', feedback.options.screen),
 			},
 			freeze_active: {
 				name: 'Freeze is active',
 				type: 'boolean',
-				description: 'True when Freeze is currently on (based on last command sent from Companion)',
+				description: 'True when Freeze is on for the screen (or for any screen), as read from the device',
 				defaultStyle: { bgcolor: combineRgb(0, 120, 200), color: combineRgb(255, 255, 255) },
-				options: [],
-				callback: () => this.freezeState === true,
+				options: [this.screenFeedbackOption()],
+				callback: (feedback) => this.screenFlag('freeze', feedback.options.screen),
 			},
 			standby_active: {
 				name: 'Standby is active',
 				type: 'boolean',
-				description: 'True when the device is in standby mode (read from the device every 20 s, and updated after each Standby action)',
+				description: 'True when the device is in standby mode (read from the device on every poll, and updated after each Standby action)',
 				defaultStyle: { bgcolor: combineRgb(200, 120, 0), color: combineRgb(255, 255, 255) },
 				options: [],
 				callback: () => this.standbyState === true,
@@ -393,7 +498,7 @@ class NovastarVxProInstance extends InstanceBase {
 			preset_active: {
 				name: 'Preset is active',
 				type: 'boolean',
-				description: 'True when the specified preset was the last one recalled from Companion',
+				description: 'True when the preset is on program (read from the device), or was just recalled from Companion',
 				defaultStyle: { bgcolor: combineRgb(0, 160, 60), color: combineRgb(255, 255, 255) },
 				options: [
 					{
@@ -405,7 +510,7 @@ class NovastarVxProInstance extends InstanceBase {
 						allowCustom: true,
 					},
 				],
-				callback: (feedback) => feedback.options.preset === this.activePresetGuid,
+				callback: (feedback) => this.activePresetGuids.has(feedback.options.preset),
 			},
 		})
 	}
@@ -538,6 +643,16 @@ class NovastarVxProInstance extends InstanceBase {
 				width: 6,
 				default: 'MTIzNDU2',
 				tooltip: 'Base64-encoded password. Default MTIzNDU2 = "123456".',
+			},
+			{
+				type: 'number',
+				id: 'poll_interval',
+				label: 'State poll interval (seconds)',
+				width: 6,
+				default: DEFAULT_POLL_SECONDS,
+				min: 1,
+				max: 300,
+				tooltip: 'How often FTB, freeze, standby, brightness and the active preset are read from the device.',
 			},
 			{
 				type: 'textinput',

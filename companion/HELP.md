@@ -16,6 +16,7 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 | Unico port | `19999` | Almost always 19999 |
 | Username | `admin` | Default Unico admin |
 | Password (base64) | `MTIzNDU2` | Base64 of `123456` (the default) |
+| State poll interval | `5` s | How often state is read from the device |
 | Device SN | *(auto)* | Auto-resolved; only set if you have multiple VX Pro units |
 
 ## Actions
@@ -29,20 +30,20 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 
 ## Feedbacks (button color reflects state)
 
-- **FTB is active** — red when FTB is on
-- **Freeze is active** — blue when Freeze is on
-- **Standby is active** — orange when the device is in standby (read from the device every 20 s)
-- **Preset is active** — green on the button of the last-recalled preset
+- **FTB is active** — red when FTB is on (pick a screen, or "Any screen")
+- **Freeze is active** — blue when Freeze is on (pick a screen, or "Any screen")
+- **Standby is active** — orange when the device is in standby
+- **Preset is active** — green on the button of the preset that is on program
 
-FTB, Freeze and Preset state is tracked based on commands this module sends. If someone changes state from the Unico UI or a physical console, the feedbacks won't update until you send a new command from Companion.
+State is read from the device every few seconds (**State poll interval**, default 5 s), so changes made from the Unico web UI or a console show up as well.
 
 ## Variables
 
 - `device_name`, `device_sn` — from the device
 - `preset_count`, `screen_count`
 - `ftb_state`, `freeze_state`, `standby_state` — `on` / `off`
-- `active_preset` — name of the last recalled preset
-- `brightness` — last-set brightness percent
+- `active_preset` — name of the preset on program
+- `brightness` — screen brightness percent, read from the device
 
 ## Built-in preset templates (drag-and-drop)
 
@@ -55,7 +56,7 @@ Pre-built button templates appear under **Presets** in Companion:
 
 ## Known limitations
 
-- **No live polling for FTB / Freeze / presets.** Those feedbacks reflect the last command this module sent, not the device's actual state.
+- State is polled, not pushed: changes made elsewhere show up within one poll interval.
 - **Cut / Take, Source select, Layer on-off** are not exposed as single-endpoint actions on the VX Pro Unico API. Achieve them via preset recall.
 - **Multi-controller setups** (multiple VX Pro units on one network) are not tested.
 
