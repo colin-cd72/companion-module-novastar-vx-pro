@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+- Add action: `Standby` (On / Off / Toggle) via `PUT /unico/v1/node/standby-mode`
+- Add feedback `Standby is active` and variable `standby_state`; seeded and polled from `GET /unico/v1/node/detail` (`status` 35 = standby)
+- Add preset buttons: Standby Toggle / On / Off
+
 ## 1.0.1
 - Switch to `@companion-module/tools@^2.7.2` for build and validation (standard bitfocus tooling)
 - `npm run check` runs `companion-module-check` (passes clean)

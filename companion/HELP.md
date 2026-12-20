@@ -23,6 +23,7 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 - **Recall preset** — dropdown of live presets from the device
 - **FTB (Fade to Black)** — On / Off / Toggle, per-screen or all, with fade time
 - **Freeze** — On / Off / Toggle, per-screen or all
+- **Standby** — On / Off / Toggle for the whole device (output goes black while in standby)
 - **Set brightness** — 0–100%, per-screen or all
 - **Refresh preset list** — manual re-fetch
 
@@ -30,15 +31,16 @@ Tested on VX400 Pro (firmware V1.3.0, Unico V2.2.B1). Other VX Pro models likely
 
 - **FTB is active** — red when FTB is on
 - **Freeze is active** — blue when Freeze is on
+- **Standby is active** — orange when the device is in standby (read from the device every 20 s)
 - **Preset is active** — green on the button of the last-recalled preset
 
-State is tracked based on commands this module sends. If someone changes state from the Unico UI or a physical console, the feedbacks won't update until you send a new command from Companion.
+FTB, Freeze and Preset state is tracked based on commands this module sends. If someone changes state from the Unico UI or a physical console, the feedbacks won't update until you send a new command from Companion.
 
 ## Variables
 
 - `device_name`, `device_sn` — from the device
 - `preset_count`, `screen_count`
-- `ftb_state`, `freeze_state` — `on` / `off`
+- `ftb_state`, `freeze_state`, `standby_state` — `on` / `off`
 - `active_preset` — name of the last recalled preset
 - `brightness` — last-set brightness percent
 
@@ -48,11 +50,12 @@ Pre-built button templates appear under **Presets** in Companion:
 - One button per preset defined on the device (with active-state feedback)
 - FTB Toggle / On / Off (all screens)
 - Freeze Toggle (all screens)
+- Standby Toggle / On / Off
 - Brightness 25% / 50% / 75% / 100%
 
 ## Known limitations
 
-- **No live device polling.** Feedbacks reflect the last command this module sent, not the device's actual state.
+- **No live polling for FTB / Freeze / presets.** Those feedbacks reflect the last command this module sent, not the device's actual state.
 - **Cut / Take, Source select, Layer on-off** are not exposed as single-endpoint actions on the VX Pro Unico API. Achieve them via preset recall.
 - **Multi-controller setups** (multiple VX Pro units on one network) are not tested.
 

@@ -1,5 +1,5 @@
 import { InstanceBase, InstanceStatus, Regex, combineRgb, runEntrypoint } from '@companion-module/base'
-import { UnicoApi } from './api.js'
+import { UnicoApi, STATUS_STANDBY } from './api.js'
 
 class NovastarVxProInstance extends InstanceBase {
 	constructor(internal) {
@@ -8,6 +8,7 @@ class NovastarVxProInstance extends InstanceBase {
 		this.screens = []
 		this.ftbState = false
 		this.freezeState = false
+		this.standbyState = false
 		this.activePresetGuid = null
 		this.brightnessPercent = null
 		this.pollTimer = null
@@ -65,6 +66,7 @@ class NovastarVxProInstance extends InstanceBase {
 				{ variableId: 'screen_count', name: 'Screen count' },
 				{ variableId: 'ftb_state', name: 'FTB state (on/off)' },
 				{ variableId: 'freeze_state', name: 'Freeze state (on/off)' },
+				{ variableId: 'standby_state', name: 'Standby state (on/off)' },
 				{ variableId: 'active_preset', name: 'Active preset name' },
 				{ variableId: 'brightness', name: 'Last-set brightness %' },
 			])
@@ -73,6 +75,7 @@ class NovastarVxProInstance extends InstanceBase {
 				device_sn: this.deviceSn,
 				ftb_state: 'off',
 				freeze_state: 'off',
+				standby_state: 'off',
 				active_preset: '',
 				brightness: '',
 			})
@@ -80,10 +83,11 @@ class NovastarVxProInstance extends InstanceBase {
 			await this.refreshScreens()
 			await this.refreshPresets()
 			this.registerFeedbacks()
-			this.pollTimer = setInterval(
-				() => this.refreshPresets().catch((e) => this.log('warn', `refresh: ${e.message}`)),
-				20000,
-			)
+			await this.refreshStandby()
+			this.pollTimer = setInterval(() => {
+				this.refreshPresets().catch((e) => this.log('warn', `refresh: ${e.message}`))
+				this.refreshStandby()
+			}, 20000)
 		} catch (e) {
 			this.log('error', `Connect failed: ${e.message}`)
 			this.updateStatus(InstanceStatus.ConnectionFailure, e.message)
@@ -97,6 +101,22 @@ class NovastarVxProInstance extends InstanceBase {
 		this.log('debug', `Loaded ${list.length} preset(s)`)
 		this.registerActions()
 		this.registerPresets()
+	}
+
+	// Read-only: seed/refresh standby state from GET node/detail (status 35 = standby).
+	async refreshStandby() {
+		try {
+			const detail = await this.api.nodeDetail()
+			this.setStandbyState(detail.status === STATUS_STANDBY)
+		} catch (e) {
+			this.log('debug', `refreshStandby: ${e.message}`)
+		}
+	}
+
+	setStandbyState(enable) {
+		this.standbyState = enable
+		this.setVariableValues({ standby_state: enable ? 'on' : 'off' })
+		this.checkFeedbacks('standby_active')
 	}
 
 	async refreshScreens() {
@@ -252,6 +272,43 @@ class NovastarVxProInstance extends InstanceBase {
 					}
 				},
 			},
+			standby: {
+				name: 'Standby',
+				description: 'Puts the whole device in or out of standby mode (output goes black while in standby).',
+				options: [
+					{
+						id: 'mode',
+						type: 'dropdown',
+						label: 'Mode',
+						default: 'toggle',
+						choices: [
+							{ id: 'on', label: 'On' },
+							{ id: 'off', label: 'Off' },
+							{ id: 'toggle', label: 'Toggle' },
+						],
+					},
+				],
+				callback: async (action) => {
+					let enable
+					if (action.options.mode === 'on') enable = true
+					else if (action.options.mode === 'off') enable = false
+					else enable = !this.standbyState
+					try {
+						await this.api.standby(enable)
+					} catch (e) {
+						this.log('warn', `Standby failed (${e.message}), re-logging in`)
+						try {
+							await this.api.login(this.config.username || 'admin', this.config.password || 'MTIzNDU2')
+							await this.api.standby(enable)
+						} catch (e2) {
+							this.log('error', `Standby failed: ${e2.message}`)
+							return
+						}
+					}
+					this.setStandbyState(enable)
+					this.log('info', `Standby ${enable ? 'ON' : 'OFF'}`)
+				},
+			},
 			ftb: {
 				name: 'FTB (Fade to Black)',
 				options: [
@@ -323,6 +380,14 @@ class NovastarVxProInstance extends InstanceBase {
 				options: [],
 				callback: () => this.freezeState === true,
 			},
+			standby_active: {
+				name: 'Standby is active',
+				type: 'boolean',
+				description: 'True when the device is in standby mode (read from the device every 20 s, and updated after each Standby action)',
+				defaultStyle: { bgcolor: combineRgb(200, 120, 0), color: combineRgb(255, 255, 255) },
+				options: [],
+				callback: () => this.standbyState === true,
+			},
 			preset_active: {
 				name: 'Preset is active',
 				type: 'boolean',
@@ -392,6 +457,30 @@ class NovastarVxProInstance extends InstanceBase {
 			style: { text: 'FREEZE', size: 'auto', color: 0xffffff, bgcolor: 0x005570 },
 			steps: [{ down: [{ actionId: 'freeze', options: { mode: 'toggle', screen: '*' } }], up: [] }],
 			feedbacks: [{ feedbackId: 'freeze_active', options: {} }],
+		}
+		presets['standby_toggle'] = {
+			type: 'button',
+			category: 'Standby',
+			name: 'Standby Toggle',
+			style: { text: 'STANDBY', size: 'auto', color: 0xffffff, bgcolor: 0x402000 },
+			steps: [{ down: [{ actionId: 'standby', options: { mode: 'toggle' } }], up: [] }],
+			feedbacks: [{ feedbackId: 'standby_active', options: {} }],
+		}
+		presets['standby_on'] = {
+			type: 'button',
+			category: 'Standby',
+			name: 'Standby On',
+			style: { text: 'STANDBY\\nON', size: 'auto', color: 0xffffff, bgcolor: 0x402000 },
+			steps: [{ down: [{ actionId: 'standby', options: { mode: 'on' } }], up: [] }],
+			feedbacks: [{ feedbackId: 'standby_active', options: {} }],
+		}
+		presets['standby_off'] = {
+			type: 'button',
+			category: 'Standby',
+			name: 'Standby Off',
+			style: { text: 'STANDBY\\nOFF', size: 'auto', color: 0xffffff, bgcolor: 0x404040 },
+			steps: [{ down: [{ actionId: 'standby', options: { mode: 'off' } }], up: [] }],
+			feedbacks: [],
 		}
 		for (const percent of [25, 50, 75, 100]) {
 			presets[`brightness_${percent}`] = {
