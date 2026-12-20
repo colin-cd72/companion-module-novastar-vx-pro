@@ -10,19 +10,21 @@ Tested on **VX400 Pro** (firmware V1.3.0, Unico V2.2.B1). Likely works on **VX60
 - **Recall preset** — dropdown of live presets fetched from the device
 - **FTB (Fade to Black)** — On / Off / Toggle, per-screen or all, with fade time
 - **Freeze** — On / Off / Toggle, per-screen or all
+- **Standby** — On / Off / Toggle for the whole device (output goes black while in standby)
 - **Set brightness** — 0–100%, per-screen or all
 - **Refresh preset list** — manual re-fetch
 
 **Feedbacks** (button color reflects state)
 - `FTB is active` — red when FTB is on
 - `Freeze is active` — blue when Freeze is on
+- `Standby is active` — orange when the device is in standby (polled from the device every 20 s)
 - `Preset is active` — green on the button of the last-recalled preset
 
 **Variables**
 - `$(VX_Pro:device_name)` — friendly device name from Unico
 - `$(VX_Pro:device_sn)` — device serial number
 - `$(VX_Pro:preset_count)` / `$(VX_Pro:screen_count)`
-- `$(VX_Pro:ftb_state)` / `$(VX_Pro:freeze_state)` — `on` / `off`
+- `$(VX_Pro:ftb_state)` / `$(VX_Pro:freeze_state)` / `$(VX_Pro:standby_state)` — `on` / `off`
 - `$(VX_Pro:active_preset)` — name of last recalled preset
 - `$(VX_Pro:brightness)` — last-set brightness percent
 
@@ -30,6 +32,7 @@ Tested on **VX400 Pro** (firmware V1.3.0, Unico V2.2.B1). Likely works on **VX60
 - Preset buttons — one per preset defined on the device, with active-state feedback
 - FTB Toggle / On / Off (all screens)
 - Freeze Toggle (all screens)
+- Standby Toggle / On / Off
 - Brightness 25% / 50% / 75% / 100%
 
 ## Configuration
@@ -82,10 +85,12 @@ Key endpoints in use:
 | POST | `/unico/v1/ucenter/screen/ftb` | none | Fade to black |
 | POST | `/unico/v1/ucenter/screen/freeze` | none | Freeze |
 | POST | `/unico/v1/ucenter/cabinet/brightness` | none | Set brightness (ratio 0–10000) |
+| PUT | `/unico/v1/node/standby-mode` | proxy + token | `{nodeId: 1, enable: 0\|1}` — device standby on/off |
+| GET | `/unico/v1/node/detail?nodeId=1` | proxy + token | Device detail; `status: 35` = in standby |
 
 ## Limitations
 
-- **State polling not implemented.** FTB / Freeze / active-preset feedbacks reflect the last command *this module sent*. If you change state from the Unico UI or a physical console, the module doesn't notice. Adding either WebSocket subscription or periodic REST polling would fix this.
+- **State polling (FTB / Freeze / presets) not implemented.** Standby state is polled from `node/detail`, but FTB / Freeze / active-preset feedbacks reflect the last command *this module sent*. If you change state from the Unico UI or a physical console, the module doesn't notice. Adding either WebSocket subscription or periodic REST polling would fix this.
 - **Cut / Take, Source select, Layer on-off**: none of these mapped to a single endpoint on the VX400 Pro I tested. They're done through preset recall or the layer editor (multi-step) — recall a preset instead.
 - **Multi-controller setups** (multiple VX Pro units on one network): not tested. The `sn` field per action would need to reflect the intended device.
 

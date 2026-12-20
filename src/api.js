@@ -5,6 +5,9 @@
 // Header names are lowercase (server appears case-sensitive).
 import http from 'node:http';
 
+// Device status value the Unico web UI treats as "in standby mode".
+export const STATUS_STANDBY = 35
+
 export class UnicoApi {
 	constructor(host, port = 19999, logger = console) {
 		this.host = host
@@ -124,6 +127,28 @@ export class UnicoApi {
 			throw new Error(`freeze failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
 		}
 		return r.json
+	}
+
+	// PUT /unico/v1/node/standby-mode — needs proxy headers + token.
+	// Body: { nodeId, enable: 0|1 }. Same call the Unico web UI makes from its
+	// "Standby Mode" switch. Standby blacks out the output until it is exited.
+	async standby(enable, nodeId = 1) {
+		const body = { nodeId, enable: enable ? 1 : 0 }
+		const r = await this.request('PUT', '/unico/v1/node/standby-mode', body, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`standby failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json
+	}
+
+	// GET /unico/v1/node/detail?nodeId=1 — needs proxy headers + token. Read-only.
+	// data.status === 35 means the device is in standby mode (web UI's isStandby).
+	async nodeDetail(nodeId = 1) {
+		const r = await this.request('GET', `/unico/v1/node/detail?nodeId=${nodeId}`, null, this.proxyHeaders())
+		if (!r.json || r.json.code !== 0) {
+			throw new Error(`nodeDetail failed: HTTP ${r.status} body=${r.body?.substring(0, 200)}`)
+		}
+		return r.json.data ?? {}
 	}
 
 	// POST /unico/v1/ucenter/cabinet/brightness — no proxy header, no token.
